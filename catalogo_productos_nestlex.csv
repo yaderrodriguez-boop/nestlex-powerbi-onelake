@@ -1,0 +1,11 @@
+﻿SKU,Nombre_Producto,Categoria,Marca,Precio_Caja_USD,Costo_Caja_USD
+SKU-CAF-01,Nescafé Clásico Frasco 200g (Caja x12),Café y Bebidas,Nescafé,48.0,28.5
+SKU-CAF-02,Nescafé Dolca Doypack 170g (Caja x12),Café y Bebidas,Nescafé,42.0,25.0
+SKU-LAC-01,Leche Nido Forticrece 800g (Caja x6),Lácteos,Nido,54.0,34.0
+SKU-LAC-02,Leche Condensada La Lechera 397g (Caja x24),Lácteos,La Lechera,38.0,22.8
+SKU-CUL-01,Consomé de Pollo Maggi 1kg (Caja x12),Culinarios,Maggi,36.0,19.5
+SKU-CUL-02,Sopa de Pollo con Fideos Maggi (Caja x48),Culinarios,Maggi,29.0,15.8
+SKU-CON-01,Chocolate KitKat 4 Fingers (Caja x24),Confitería,KitKat,26.0,14.2
+SKU-CON-02,Bebida Achocolatada Milo 400g (Caja x12),Café y Bebidas,Milo,44.0,26.4
+SKU-NUT-01,Cereal Infantil Cerelac Trigo 400g (Caja x12),Nutrición Infantil,Cerelac,52.0,31.0
+SKU-MAS-01,Alimento Purina Dog Chow Adultos 20kg (Saco),Mascotas,Purina,34.0,21.0
