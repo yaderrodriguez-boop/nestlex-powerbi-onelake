@@ -1,0 +1,89 @@
+name: Keep Alive Supabase (Nestlex)
+
+on:
+  schedule:
+    # Cada 3 días a las 09:00 UTC (03:00 AM hora de Nicaragua)
+    - cron: '0 9 */3 * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  keep-alive:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Descargar repositorio
+        uses: actions/checkout@v4
+
+      - name: SELECT y doble UPDATE con restauracion en dim_clientes
+        shell: bash
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
+        run: |
+          set -euo pipefail
+
+          CLEAN_URL="${SUPABASE_URL%/}"
+          CLEAN_URL="${CLEAN_URL%/rest/v1}"
+          BASE_URL="${CLEAN_URL}/rest/v1/dim_clientes"
+
+          HEADERS=(
+            -H "apikey: ${SUPABASE_ANON_KEY}"
+            -H "Content-Type: application/json"
+          )
+
+          ORIGINAL_JSON=$(curl -sS --fail-with-body -G "$BASE_URL" \
+            "${HEADERS[@]}" \
+            --data-urlencode "select=id_cliente,estado" \
+            --data-urlencode "id_cliente=in.(CLI-NI-01,CLI-CR-01)")
+
+          echo "SELECT original: $ORIGINAL_JSON"
+          COUNT=$(echo "$ORIGINAL_JSON" | jq 'length')
+          if [ "$COUNT" -ne 2 ]; then
+            echo "Error: se esperaban 2 registros y se recibieron $COUNT. Revisa RLS o los IDs."
+            exit 1
+          fi
+
+          restaurar() {
+            echo "Segundo UPDATE: restaurando valores originales..."
+            while IFS= read -r row; do
+              ID=$(echo "$row" | jq -r '.id_cliente')
+              ORIG_ESTADO=$(echo "$row" | jq -r '.estado')
+              BODY=$(jq -n --arg e "$ORIG_ESTADO" '{estado: $e}')
+              RESTORED=$(curl -sS --fail-with-body -X PATCH "${BASE_URL}?id_cliente=eq.${ID}" \
+                "${HEADERS[@]}" \
+                -H "Prefer: return=representation" \
+                -d "$BODY")
+              echo "  Restaurado: $RESTORED"
+            done < <(echo "$ORIGINAL_JSON" | jq -c '.[]')
+          }
+
+          trap restaurar EXIT
+
+          UPDATED=$(curl -sS --fail-with-body -X PATCH "${BASE_URL}?id_cliente=in.(CLI-NI-01,CLI-CR-01)" \
+            "${HEADERS[@]}" \
+            -H "Prefer: return=representation" \
+            -d '{"estado":"KeepAlive"}')
+          echo "Primer UPDATE: $UPDATED"
+
+          UPD_COUNT=$(echo "$UPDATED" | jq 'length')
+          if [ "$UPD_COUNT" -ne 2 ]; then
+            echo "Error: se actualizaron $UPD_COUNT filas. Revisa si RLS está activado en dim_clientes."
+            exit 1
+          fi
+
+          sleep 2
+
+          trap - EXIT
+          restaurar
+
+      - name: Registrar Git commit en el repositorio
+        run: |
+          mkdir -p .github
+          date -u +"%Y-%m-%d %H:%M:%S UTC - KeepAlive OK" > .github/keepalive_last_run.txt
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add .github/keepalive_last_run.txt
+          git commit -m "chore: keep-alive supabase $(date -u +%Y-%m-%d)" || echo "Sin cambios para commit"
+          git push
