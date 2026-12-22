@@ -20,7 +20,7 @@ jobs:
         shell: bash
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
-          SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
+          SUPABASE_SECRET_KEY: ${{ secrets.SUPABASE_SECRET_KEY }}
         run: |
           set -euo pipefail
 
@@ -32,22 +32,26 @@ jobs:
             exit 1
           fi
 
-          # 2. Limpiar y diagnosticar SUPABASE_ANON_KEY (sin imprimir la clave)
-          CLEAN_KEY="$(printf '%s' "${SUPABASE_ANON_KEY:-}" | tr -d '[:space:]')"
+          # 2. Limpiar y validar SUPABASE_SECRET_KEY (sin imprimir la clave)
+          CLEAN_KEY="$(printf '%s' "${SUPABASE_SECRET_KEY:-}" | tr -d '[:space:]')"
           echo "Diagnostico KEY -> Longitud: ${#CLEAN_KEY}"
           if [ -z "$CLEAN_KEY" ]; then
-            echo "Error: el secreto SUPABASE_ANON_KEY esta vacio o no existe en Repository secrets."
+            echo "Error: el secreto SUPABASE_SECRET_KEY esta vacio o no existe en Repository secrets."
             exit 1
           fi
           if [[ "$CLEAN_KEY" == sb_publishable_* ]]; then
-            echo "Diagnostico KEY -> Formato detectado: sb_publishable_"
+            echo "Error: estas usando una clave publica (sb_publishable_). Reemplazala por la clave secreta (sb_secret_ o legacy service_role)."
+            exit 1
+          elif [[ "$CLEAN_KEY" == sb_secret_* ]]; then
+            echo "Diagnostico KEY -> Formato detectado: sb_secret_ (privilegiada)"
           elif [[ "$CLEAN_KEY" == eyJ* ]]; then
-            echo "Diagnostico KEY -> Formato detectado: legacy anon JWT (eyJ...)"
+            echo "Diagnostico KEY -> Formato detectado: legacy JWT (verifica que sea service_role)"
           else
             echo "Diagnostico KEY -> Formato detectado: DESCONOCIDO (revisa corchetes, comillas o texto extra)"
+            exit 1
           fi
           if [[ ! "$CLEAN_KEY" =~ ^[A-Za-z0-9._-]+$ ]]; then
-            echo "Error: SUPABASE_ANON_KEY contiene caracteres invalidos (por ejemplo: corchetes, parentesis o comillas)."
+            echo "Error: SUPABASE_SECRET_KEY contiene caracteres invalidos (por ejemplo: corchetes, parentesis o comillas)."
             exit 1
           fi
 
@@ -76,7 +80,7 @@ jobs:
           ORIGINAL_JSON="$(cat /tmp/select_resp.json)"
           COUNT=$(echo "$ORIGINAL_JSON" | jq 'length')
           if [ "$COUNT" -ne 2 ]; then
-            echo "Error: se esperaban 2 registros y se recibieron $COUNT. Revisa RLS o los IDs."
+            echo "Error: se esperaban 2 registros y se recibieron $COUNT. Revisa la clave o los IDs."
             exit 1
           fi
 
@@ -114,7 +118,7 @@ jobs:
 
           UPD_COUNT=$(jq 'length' /tmp/update_resp.json)
           if [ "$UPD_COUNT" -ne 2 ]; then
-            echo "Error: se actualizaron $UPD_COUNT filas. Revisa si RLS esta activado en dim_clientes."
+            echo "Error: se actualizaron $UPD_COUNT filas."
             exit 1
           fi
 
