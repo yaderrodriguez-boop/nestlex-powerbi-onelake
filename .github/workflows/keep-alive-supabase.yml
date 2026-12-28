@@ -2,8 +2,8 @@ name: Keep Alive Supabase (Nestlex)
 
 on:
   schedule:
-    # Cada 3 días a las 09:00 UTC (03:00 AM hora de Nicaragua)
-    - cron: '0 9 */3 * *'
+    # Cada 12 horas, 7 dias/semana: 02:17 y 14:17 UTC (08:17 PM y 08:17 AM hora de Nicaragua)
+    - cron: '17 2,14 * * *'
   workflow_dispatch:
 
 permissions:
@@ -12,11 +12,12 @@ permissions:
 jobs:
   keep-alive:
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
       - name: Descargar repositorio
         uses: actions/checkout@v4
 
-      - name: SELECT y doble UPDATE con restauracion en dim_clientes
+      - name: Verificar, limpiar, insertar y actualizar 3 tablas de actividad
         shell: bash
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
@@ -40,100 +41,137 @@ jobs:
             exit 1
           fi
           if [[ "$CLEAN_KEY" == sb_publishable_* ]]; then
-            echo "Error: estas usando una clave publica (sb_publishable_). Reemplazala por la clave secreta (sb_secret_ o legacy service_role)."
+            echo "Error: estas usando una clave publica (sb_publishable_). Usa la clave secreta (sb_secret_ o legacy service_role)."
             exit 1
           elif [[ "$CLEAN_KEY" == sb_secret_* ]]; then
             echo "Diagnostico KEY -> Formato detectado: sb_secret_ (privilegiada)"
           elif [[ "$CLEAN_KEY" == eyJ* ]]; then
             echo "Diagnostico KEY -> Formato detectado: legacy JWT (verifica que sea service_role)"
           else
-            echo "Diagnostico KEY -> Formato detectado: DESCONOCIDO (revisa corchetes, comillas o texto extra)"
+            echo "Diagnostico KEY -> Formato detectado: DESCONOCIDO."
             exit 1
           fi
           if [[ ! "$CLEAN_KEY" =~ ^[A-Za-z0-9._-]+$ ]]; then
-            echo "Error: SUPABASE_SECRET_KEY contiene caracteres invalidos (por ejemplo: corchetes, parentesis o comillas)."
+            echo "Error: SUPABASE_SECRET_KEY contiene caracteres invalidos."
             exit 1
           fi
 
-          BASE_URL="${CLEAN_URL}/rest/v1/dim_clientes"
           HEADERS=(
             -H "apikey: ${CLEAN_KEY}"
             -H "Content-Type: application/json"
           )
-          # Agrega Authorization: Bearer solo si es un JWT legacy (eyJ...)
           if [[ "$CLEAN_KEY" == eyJ* ]]; then
             HEADERS+=(-H "Authorization: Bearer ${CLEAN_KEY}")
           fi
 
-          # 3. SELECT: leer el estado original mostrando siempre la respuesta real
-          HTTP_CODE=$(curl -sS -G -o /tmp/select_resp.json -w "%{http_code}" "$BASE_URL" \
-            "${HEADERS[@]}" \
-            --data-urlencode "select=id_cliente,estado" \
-            --data-urlencode "id_cliente=in.(CLI-NI-01,CLI-CR-01)")
-          echo "HTTP SELECT: $HTTP_CODE"
-          echo "Respuesta SELECT: $(cat /tmp/select_resp.json)"
-          if [ "$HTTP_CODE" -lt 200 ] || [ "$HTTP_CODE" -ge 300 ]; then
-            echo "Error en SELECT (HTTP $HTTP_CODE). Revisa el mensaje anterior de Supabase."
-            exit 1
-          fi
+          RUN_TAG="KA-$(date -u +%Y%m%d-%H%M%S)"
+          TABLES=("ka_actividad_1" "ka_actividad_2" "ka_actividad_3")
 
-          ORIGINAL_JSON="$(cat /tmp/select_resp.json)"
-          COUNT=$(echo "$ORIGINAL_JSON" | jq 'length')
-          if [ "$COUNT" -ne 2 ]; then
-            echo "Error: se esperaban 2 registros y se recibieron $COUNT. Revisa la clave o los IDs."
-            exit 1
-          fi
+          for TBL in "${TABLES[@]}"; do
+            echo "=========================================="
+            echo "Procesando tabla: ${TBL} (Lote: ${RUN_TAG})"
+            BASE_URL="${CLEAN_URL}/rest/v1/${TBL}"
 
-          restaurar() {
-            echo "Segundo UPDATE: restaurando valores originales..."
-            while IFS= read -r row; do
-              ID=$(echo "$row" | jq -r '.id_cliente')
-              ORIG_ESTADO=$(echo "$row" | jq -r '.estado')
-              BODY=$(jq -n --arg e "$ORIG_ESTADO" '{estado: $e}')
-              R_CODE=$(curl -sS -X PATCH -o /tmp/restore_resp.json -w "%{http_code}" "${BASE_URL}?id_cliente=eq.${ID}" \
+            # a) Verificar si la tabla tiene registros y eliminarlos si existen
+            CHK_CODE=$(curl --max-time 30 -sS -G -o "/tmp/chk_${TBL}.json" -w "%{http_code}" "$BASE_URL" \
+              "${HEADERS[@]}" \
+              --data-urlencode "select=id" \
+              --data-urlencode "limit=1000")
+            if [ "$CHK_CODE" -lt 200 ] || [ "$CHK_CODE" -ge 300 ]; then
+              echo "Error en SELECT inicial de ${TBL} (HTTP ${CHK_CODE}): $(cat "/tmp/chk_${TBL}.json")"
+              exit 1
+            fi
+            EXISTING=$(jq 'length' "/tmp/chk_${TBL}.json")
+            echo "  Registros existentes en ${TBL}: ${EXISTING}"
+
+            if [ "$EXISTING" -gt 0 ]; then
+              DEL_CODE=$(curl --max-time 30 -sS -X DELETE -o "/tmp/del_${TBL}.json" -w "%{http_code}" "${BASE_URL}?id=gt.0" \
                 "${HEADERS[@]}" \
-                -H "Prefer: return=representation" \
-                -d "$BODY")
-              echo "  HTTP RESTORE (${ID}): $R_CODE | $(cat /tmp/restore_resp.json)"
-              if [ "$R_CODE" -lt 200 ] || [ "$R_CODE" -ge 300 ]; then
-                echo "Error al restaurar ${ID} (HTTP $R_CODE)."
+                -H "Prefer: return=representation")
+              if [ "$DEL_CODE" -lt 200 ] || [ "$DEL_CODE" -ge 300 ]; then
+                echo "Error en DELETE de ${TBL} (HTTP ${DEL_CODE}): $(cat "/tmp/del_${TBL}.json")"
                 exit 1
               fi
-            done < <(echo "$ORIGINAL_JSON" | jq -c '.[]')
-          }
+              if [ -s "/tmp/del_${TBL}.json" ]; then
+                DEL_COUNT=$(jq 'length' "/tmp/del_${TBL}.json")
+              else
+                DEL_COUNT=0
+              fi
+              echo "  DELETE OK (HTTP ${DEL_CODE}) -> eliminados: ${DEL_COUNT}"
+            else
+              echo "  Tabla vacia; no se requiere DELETE."
+            fi
 
-          trap restaurar EXIT
+            # b) Insertar 20 registros nuevos en la tabla (id autogenerado por PostgreSQL)
+            PAYLOAD=$(jq -n --arg lote "$RUN_TAG" --arg tbl "$TBL" '
+              [range(1; 21) | {
+                lote: $lote,
+                numero_item: .,
+                descripcion: ($tbl + " - registro " + (. | tostring)),
+                estado: "Insertado",
+                valor_control: (. * 10)
+              }]')
 
-          # 4. Primer UPDATE (COMMIT automatico en PostgreSQL)
-          U_CODE=$(curl -sS -X PATCH -o /tmp/update_resp.json -w "%{http_code}" "${BASE_URL}?id_cliente=in.(CLI-NI-01,CLI-CR-01)" \
-            "${HEADERS[@]}" \
-            -H "Prefer: return=representation" \
-            -d '{"estado":"KeepAlive"}')
-          echo "HTTP Primer UPDATE: $U_CODE"
-          echo "Respuesta Primer UPDATE: $(cat /tmp/update_resp.json)"
-          if [ "$U_CODE" -lt 200 ] || [ "$U_CODE" -ge 300 ]; then
-            echo "Error en Primer UPDATE (HTTP $U_CODE)."
-            exit 1
-          fi
+            INS_CODE=$(curl --max-time 30 -sS -X POST -o "/tmp/ins_${TBL}.json" -w "%{http_code}" "$BASE_URL" \
+              "${HEADERS[@]}" \
+              -H "Prefer: return=representation" \
+              -d "$PAYLOAD")
+            if [ "$INS_CODE" -lt 200 ] || [ "$INS_CODE" -ge 300 ]; then
+              echo "Error en INSERT de ${TBL} (HTTP ${INS_CODE}): $(cat "/tmp/ins_${TBL}.json")"
+              exit 1
+            fi
+            INS_COUNT=$(jq 'length' "/tmp/ins_${TBL}.json")
+            echo "  INSERT OK (HTTP ${INS_CODE}) -> insertados: ${INS_COUNT}"
+            if [ "$INS_COUNT" -ne 20 ]; then
+              echo "Error: se esperaban 20 registros insertados en ${TBL} y se insertaron ${INS_COUNT}."
+              exit 1
+            fi
 
-          UPD_COUNT=$(jq 'length' /tmp/update_resp.json)
-          if [ "$UPD_COUNT" -ne 2 ]; then
-            echo "Error: se actualizaron $UPD_COUNT filas."
-            exit 1
-          fi
+            # c) Actualizar 5 registros de los recien insertados (5 transacciones PATCH independientes)
+            UPDATED_OK=0
+            for ID in $(jq -r '.[0:5][].id' "/tmp/ins_${TBL}.json"); do
+              UPD_BODY=$(jq -n --arg ts "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+                '{estado: "Actualizado", valor_control: 999, actualizado_en: $ts}')
+              UPD_CODE=$(curl --max-time 30 -sS -X PATCH -o "/tmp/upd_${TBL}_${ID}.json" -w "%{http_code}" "${BASE_URL}?id=eq.${ID}" \
+                "${HEADERS[@]}" \
+                -H "Prefer: return=representation" \
+                -d "$UPD_BODY")
+              if [ "$UPD_CODE" -lt 200 ] || [ "$UPD_CODE" -ge 300 ]; then
+                echo "Error en UPDATE de ${TBL} id=${ID} (HTTP ${UPD_CODE}): $(cat "/tmp/upd_${TBL}_${ID}.json")"
+                exit 1
+              fi
+              CNT=$(jq 'length' "/tmp/upd_${TBL}_${ID}.json")
+              if [ "$CNT" -ne 1 ]; then
+                echo "Error: se esperaba actualizar 1 fila en ${TBL} id=${ID} y se actualizaron ${CNT}."
+                exit 1
+              fi
+              UPDATED_OK=$((UPDATED_OK + 1))
+            done
+            echo "  UPDATE OK -> actualizados: ${UPDATED_OK}/5"
 
-          sleep 2
-
-          # 5. Segundo UPDATE explicito (COMMIT automatico en PostgreSQL)
-          trap - EXIT
-          restaurar
+            # d) Verificacion final (SELECT conteo por estado)
+            VER_CODE=$(curl --max-time 30 -sS -G -o "/tmp/ver_${TBL}.json" -w "%{http_code}" "$BASE_URL" \
+              "${HEADERS[@]}" \
+              --data-urlencode "select=id,estado")
+            if [ "$VER_CODE" -lt 200 ] || [ "$VER_CODE" -ge 300 ]; then
+              echo "Error en SELECT de verificacion de ${TBL} (HTTP ${VER_CODE})."
+              exit 1
+            fi
+            TOT_ACT=$(jq '[.[] | select(.estado=="Actualizado")] | length' "/tmp/ver_${TBL}.json")
+            TOT_INS=$(jq '[.[] | select(.estado=="Insertado")] | length' "/tmp/ver_${TBL}.json")
+            echo "  Verificacion ${TBL}: Insertado=${TOT_INS}, Actualizado=${TOT_ACT} (Total=$((TOT_INS + TOT_ACT)))"
+            if [ "$TOT_INS" -ne 15 ] || [ "$TOT_ACT" -ne 5 ]; then
+              echo "Error: conteo inesperado en ${TBL}."
+              exit 1
+            fi
+          done
 
       - name: Registrar Git commit en el repositorio
         run: |
           mkdir -p .github
-          date -u +"%Y-%m-%d %H:%M:%S UTC - KeepAlive OK" > .github/keepalive_last_run.txt
+          date -u +"%Y-%m-%d %H:%M:%S UTC - KeepAlive 3 tablas OK (60 INS / 15 UPD)" > .github/keepalive_last_run.txt
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add .github/keepalive_last_run.txt
-          git commit -m "chore: keep-alive supabase $(date -u +%Y-%m-%d)" || echo "Sin cambios para commit"
+          git commit -m "chore: keep-alive supabase $(date -u +%Y-%m-%d-%H%M)" || echo "Sin cambios para commit"
           git push
